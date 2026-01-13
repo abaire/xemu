@@ -1,0 +1,94 @@
+name: Unofficial debug release
+
+# Publishes a rolling, clearly-marked UNOFFICIAL debug build every time the
+# `work` branch of a personal fork is updated. These builds carry extra
+# debugging instrumentation (RenderDoc, NV2A GL debug output) and are intended
+# only for collecting diagnostics. They are never published from xemu-project.
+
+on:
+  push:
+    branches:
+      - work
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_TAG: unofficial-debug-work
+  FILE_PREFIX: UNOFFICIAL-DEBUG-ONLY
+
+jobs:
+  build:
+    name: Build
+    if: github.repository_owner != 'xemu-project'
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.sha }}
+
+  release:
+    name: Publish unofficial debug release
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+    - name: Download artifacts
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+      with:
+        path: dist
+        merge-multiple: true
+    - name: Rename artifacts
+      run: |
+        set -euo pipefail
+        mkdir release
+        shopt -s nullglob
+        for f in \
+            dist/xemu*-windows-*.zip \
+            dist/xemu*-macos-universal*.zip \
+            dist/xemu*.AppImage; do
+          mv "$f" "release/${FILE_PREFIX}-$(basename "$f")"
+        done
+        ls -l release
+        if [ -z "$(ls -A release)" ]; then
+          echo "No release artifacts found" >&2
+          exit 1
+        fi
+    - name: Write release notes
+      env:
+        PKG_VERSION: ${{ needs.build.outputs.pkg_version }}
+      run: |
+        cat > NOTES.md <<EOF
+        > [!CAUTION]
+        > **UNOFFICIAL DEBUG BUILD. NOT AN XEMU RELEASE.**
+        >
+        > This build comes from a personal development fork and is meant
+        > only for capturing RenderDoc traces and other debugging
+        > information when asked to. It is slow, may be unstable, and is
+        > not supported by the xemu project. Do not report issues with
+        > this build to xemu-project; use an official release from
+        > https://xemu.app for normal play.
+
+        - Branch: \`${GITHUB_REF_NAME}\`
+        - Commit: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}
+        - Version string: \`${PKG_VERSION}\`
+        EOF
+    - name: Delete previous release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        if gh release view "${RELEASE_TAG}" > /dev/null 2>&1; then
+          gh release delete "${RELEASE_TAG}" --yes --cleanup-tag
+        fi
+    - name: Create release
+      uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      with:
+        name: UNOFFICIAL DEBUG BUILD (work branch) - not an xemu release
+        tag_name: ${{ env.RELEASE_TAG }}
+        target_commitish: ${{ github.sha }}
+        body_path: NOTES.md
+        prerelease: true
+        make_latest: false
+        files: release/*
