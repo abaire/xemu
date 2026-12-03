@@ -157,6 +157,10 @@ void pgraph_gl_draw_begin(NV2AState *d)
 
     assert(r->color_binding || r->zeta_binding);
 
+    // xemu#665 debug: always rebind so RenderDoc sees the real FBO and VAO.
+    glBindFramebuffer(GL_FRAMEBUFFER, r->gl_framebuffer);
+    glBindVertexArray(r->gl_vertex_array);
+
     pgraph_gl_bind_textures(d);
     pgraph_gl_bind_shaders(pg);
 
