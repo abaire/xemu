@@ -1940,8 +1940,7 @@ DEF_METHOD_INC(NV097, SET_PROJECTION_MATRIX)
     NV2A_DPRINTF("NV097_SET_PROJECTION_MATRIX[%d] 0x%X\n", slot, parameter);
     // pg->projection_matrix[slot] = *(float*)&parameter;
     unsigned int row = NV_IGRAPH_XF_XFCTX_PMAT0 + slot/4;
-    pg->vsh_constants[row][slot%4] = parameter;
-    pg->vsh_constants_dirty[row] = true;
+    pgraph_write_vsh_constant(pg, row, slot % 4, parameter, true);
 }
 
 DEF_METHOD_INC(NV097, SET_MODEL_VIEW_MATRIX)
@@ -1951,8 +1950,7 @@ DEF_METHOD_INC(NV097, SET_MODEL_VIEW_MATRIX)
     unsigned int matnum = slot / 16;
     unsigned int entry = slot % 16;
     unsigned int row = NV_IGRAPH_XF_XFCTX_MMAT0 + matnum*8 + entry/4;
-    pg->vsh_constants[row][entry % 4] = parameter;
-    pg->vsh_constants_dirty[row] = true;
+    pgraph_write_vsh_constant(pg, row, entry % 4, parameter, true);
 }
 
 DEF_METHOD_INC(NV097, SET_INVERSE_MODEL_VIEW_MATRIX)
@@ -1963,8 +1961,7 @@ DEF_METHOD_INC(NV097, SET_INVERSE_MODEL_VIEW_MATRIX)
     unsigned int matnum = slot / 16;
     unsigned int entry = slot % 16;
     unsigned int row = NV_IGRAPH_XF_XFCTX_IMMAT0 + matnum*8 + entry/4;
-    pg->vsh_constants[row][entry % 4] = parameter;
-    pg->vsh_constants_dirty[row] = true;
+    pgraph_write_vsh_constant(pg, row, entry % 4, parameter, true);
 }
 
 DEF_METHOD_INC(NV097, SET_COMPOSITE_MATRIX)
@@ -1972,8 +1969,7 @@ DEF_METHOD_INC(NV097, SET_COMPOSITE_MATRIX)
     int slot = (method - NV097_SET_COMPOSITE_MATRIX) / 4;
     NV2A_DPRINTF("NV097_SET_COMPOSITE_MATRIX[%d] 0x%X\n", slot, parameter);
     unsigned int row = NV_IGRAPH_XF_XFCTX_CMAT0 + slot/4;
-    pg->vsh_constants[row][slot%4] = parameter;
-    pg->vsh_constants_dirty[row] = true;
+    pgraph_write_vsh_constant(pg, row, slot % 4, parameter, true);
 }
 
 DEF_METHOD_INC(NV097, SET_TEXTURE_MATRIX)
@@ -1983,8 +1979,7 @@ DEF_METHOD_INC(NV097, SET_TEXTURE_MATRIX)
     unsigned int tex = slot / 16;
     unsigned int entry = slot % 16;
     unsigned int row = NV_IGRAPH_XF_XFCTX_T0MAT + tex*8 + entry/4;
-    pg->vsh_constants[row][entry%4] = parameter;
-    pg->vsh_constants_dirty[row] = true;
+    pgraph_write_vsh_constant(pg, row, entry % 4, parameter, true);
 }
 
 DEF_METHOD_INC(NV097, SET_FOG_PARAMS)
@@ -2009,8 +2004,7 @@ DEF_METHOD_INC(NV097, SET_TEXGEN_PLANE_S)
     unsigned int tex = slot / 16;
     unsigned int entry = slot % 16;
     unsigned int row = NV_IGRAPH_XF_XFCTX_TG0MAT + tex*8 + entry/4;
-    pg->vsh_constants[row][entry%4] = parameter;
-    pg->vsh_constants_dirty[row] = true;
+    pgraph_write_vsh_constant(pg, row, entry % 4, parameter, true);
 }
 
 DEF_METHOD(NV097, SET_TEXGEN_VIEW_MODEL)
@@ -2023,8 +2017,8 @@ DEF_METHOD_INC(NV097, SET_FOG_PLANE)
 {
     int slot = (method - NV097_SET_FOG_PLANE) / 4;
     NV2A_DPRINTF("NV097_SET_FOG_PLANE[%d] 0x%X\n", slot, parameter);
-    pg->vsh_constants[NV_IGRAPH_XF_XFCTX_FOG][slot] = parameter;
-    pg->vsh_constants_dirty[NV_IGRAPH_XF_XFCTX_FOG] = true;
+    pgraph_write_vsh_constant(pg, NV_IGRAPH_XF_XFCTX_FOG, slot, parameter,
+                              true);
 }
 
 DEF_METHOD_INC(NV097, SET_SPECULAR_PARAMS)
@@ -2066,8 +2060,8 @@ DEF_METHOD_INC(NV097, SET_VIEWPORT_OFFSET)
 {
     int slot = (method - NV097_SET_VIEWPORT_OFFSET) / 4;
     NV2A_DPRINTF("NV097_SET_VIEWPORT_OFFSET[%d] 0x%X\n", slot, parameter);
-    pg->vsh_constants[NV_IGRAPH_XF_XFCTX_VPOFF][slot] = parameter;
-    pg->vsh_constants_dirty[NV_IGRAPH_XF_XFCTX_VPOFF] = true;
+    pgraph_write_vsh_constant(pg, NV_IGRAPH_XF_XFCTX_VPOFF, slot, parameter,
+                              true);
 }
 
 DEF_METHOD_INC(NV097, SET_POINT_PARAMS)
@@ -2081,8 +2075,8 @@ DEF_METHOD_INC(NV097, SET_EYE_POSITION)
 {
     int slot = (method - NV097_SET_EYE_POSITION) / 4;
     NV2A_DPRINTF("NV097_SET_EYE_POSITION[%d] 0x%X\n", slot, parameter);
-    pg->vsh_constants[NV_IGRAPH_XF_XFCTX_EYEP][slot] = parameter;
-    pg->vsh_constants_dirty[NV_IGRAPH_XF_XFCTX_EYEP] = true;
+    pgraph_write_vsh_constant(pg, NV_IGRAPH_XF_XFCTX_EYEP, slot, parameter,
+                              true);
 }
 
 DEF_METHOD_INC(NV097, SET_COMBINER_FACTOR0)
@@ -2123,8 +2117,8 @@ DEF_METHOD_INC(NV097, SET_VIEWPORT_SCALE)
 {
     int slot = (method - NV097_SET_VIEWPORT_SCALE) / 4;
     NV2A_DPRINTF("SET_VIEWPORT_SCALE[%d] 0x%X\n", slot, parameter);
-    pg->vsh_constants[NV_IGRAPH_XF_XFCTX_VPSCL][slot] = parameter;
-    pg->vsh_constants_dirty[NV_IGRAPH_XF_XFCTX_VPSCL] = true;
+    pgraph_write_vsh_constant(pg, NV_IGRAPH_XF_XFCTX_VPSCL, slot, parameter,
+                              true);
 }
 
 DEF_METHOD_INC(NV097, SET_TRANSFORM_PROGRAM)
@@ -2157,9 +2151,7 @@ DEF_METHOD_INC(NV097, SET_TRANSFORM_CONSTANT)
 
     assert(const_load < NV2A_VERTEXSHADER_CONSTANTS);
     // VertexShaderConstant *constant = &pg->constants[const_load];
-    pg->vsh_constants_dirty[const_load] |=
-        (parameter != pg->vsh_constants[const_load][slot%4]);
-    pg->vsh_constants[const_load][slot%4] = parameter;
+    pgraph_write_vsh_constant(pg, const_load, slot % 4, parameter, false);
 
     if (slot % 4 == 3) {
         PG_SET_MASK(NV_PGRAPH_CHEOPS_OFFSET,
@@ -3163,7 +3155,19 @@ DEF_METHOD(NV097, LAUNCH_TRANSFORM_PROGRAM)
             &state_linkage, (float*)pg->vsh_constants);
     memcpy(state_linkage.input_regs, pg->vertex_state_shader_v0, sizeof(pg->vertex_state_shader_v0));
 
-    nv2a_vsh_emu_execute_track_context_writes(&state, &program, pg->vsh_constants_dirty);
+    uint32_t prev_c96[4];
+    memcpy(prev_c96, pg->vsh_constants[96], sizeof(prev_c96));
+    bool xss_dirty[NV2A_VERTEXSHADER_CONSTANTS] = { false };
+
+    nv2a_vsh_emu_execute_track_context_writes(&state, &program, xss_dirty);
+
+    for (unsigned int i = 0; i < NV2A_VERTEXSHADER_CONSTANTS; ++i) {
+        pg->vsh_constants_dirty[i] |= xss_dirty[i];
+    }
+    if (xss_dirty[96] ||
+        memcmp(prev_c96, pg->vsh_constants[96], sizeof(prev_c96)) != 0) {
+        pgraph_log_c96_vec4_write(prev_c96, pg->vsh_constants[96]);
+    }
 
     nv2a_vsh_program_destroy(&program);
 }

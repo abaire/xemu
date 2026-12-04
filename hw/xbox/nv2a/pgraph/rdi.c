@@ -48,9 +48,7 @@ void pgraph_rdi_write(PGRAPHState *pg, unsigned int select,
     case RDI_INDEX_VTX_CONSTANTS1:
         assert(!"Untested vertex constants select"); /* Untested */
         assert((address / 4) < NV2A_VERTEXSHADER_CONSTANTS);
-        pg->vsh_constants_dirty[address / 4] |=
-            (val != pg->vsh_constants[address / 4][3 - address % 4]);
-        pg->vsh_constants[address / 4][3 - address % 4] = val;
+        pgraph_write_vsh_constant(pg, address / 4, 3 - address % 4, val, false);
         break;
     default:
         NV2A_DPRINTF("unknown rdi write select 0x%x, address 0x%x, val 0x%08x\n",
