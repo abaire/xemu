@@ -430,16 +430,21 @@ static int nv2a_post_save(void *opaque)
     return 0;
 }
 
+static uint32_t nv2a_pre_load_c96[4];
+
 static int nv2a_pre_load(void *opaque)
 {
     NV2AState *d = opaque;
     nv2a_lock_fifo(d);
+    memcpy(nv2a_pre_load_c96, d->pgraph.vsh_constants[96],
+           sizeof(nv2a_pre_load_c96));
     return 0;
 }
 
 static int nv2a_post_load(void *opaque, int version_id)
 {
     NV2AState *d = opaque;
+    pgraph_log_c96_vec4_write(nv2a_pre_load_c96, d->pgraph.vsh_constants[96]);
     if (version_id < 5) {
         d->pgraph.vsh_carry_fog[0] = 0.0f;
         d->pgraph.vsh_carry_fog[1] = 0.0f;
@@ -589,6 +594,12 @@ static const VMStateDescription vmstate_nv2a = {
         VMSTATE_TIMER_V(ptimer.timer, NV2AState, 4),
         VMSTATE_BUFFER_UNSAFE(pgraph.vsh_carry_fog, NV2AState, 5,
                               sizeof(((PGRAPHState *)0)->vsh_carry_fog)),
+
+        // <DONOTSUBMIT>
+        VMSTATE_UINT32_ARRAY_V(pgraph.kelvin_state, NV2AState, 0x800, 6),
+        VMSTATE_BOOL_ARRAY_V(pgraph.kelvin_state_valid, NV2AState, 0x800, 6),
+        // </DONOTSUBMIT>
+
         VMSTATE_END_OF_LIST()
     },
 };

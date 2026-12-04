@@ -159,6 +159,9 @@ typedef struct PGRAPHState {
     SurfaceShape surface_shape;
     SurfaceShape last_surface_shape;
 
+    uint32_t kelvin_state[0x800];
+    bool kelvin_state_valid[0x800];
+
     struct {
         int clip_x;
         int clip_width;
@@ -283,6 +286,7 @@ void pgraph_pre_savevm_trigger(NV2AState *d);
 void pgraph_pre_savevm_wait(NV2AState *d);
 void pgraph_pre_shutdown_trigger(NV2AState *d);
 void pgraph_pre_shutdown_wait(NV2AState *d);
+void pgraph_dump_context(NV2AState *d);
 
 int pgraph_method(NV2AState *d, unsigned int subchannel, unsigned int method,
                   uint32_t parameter, uint32_t *parameters,
@@ -430,6 +434,60 @@ static inline void pgraph_argb_pack32_to_rgba_float(uint32_t argb, float *rgba)
     rgba[2] = (argb & 0xFF) / 255.0f; /* blue */
     rgba[3] = ((argb >> 24) & 0xFF) / 255.0f; /* alpha */
 }
+
+static inline void pgraph_write_vsh_constant_impl(PGRAPHState *pg,
+                                                  unsigned int row,
+                                                  unsigned int col,
+                                                  uint32_t value,
+                                                  bool dirty_if_unchanged,
+                                                  const char *file, int line,
+                                                  const char *func)
+{
+    uint32_t prev = pg->vsh_constants[row][col];
+    if (row == 96) {
+        static const char comp[4] = { 'x', 'y', 'z', 'w' };
+        float prev_f, val_f;
+        memcpy(&prev_f, &prev, sizeof(prev_f));
+        memcpy(&val_f, &value, sizeof(val_f));
+        fprintf(stderr,
+                "nv2a: c96.%c write at %s:%d (%s): "
+                "prev=0x%08x (%g) -> new=0x%08x (%g)\n",
+                comp[col], file, line, func, prev, prev_f, value, val_f);
+    }
+    if (dirty_if_unchanged) {
+        pg->vsh_constants_dirty[row] = true;
+    } else {
+        pg->vsh_constants_dirty[row] |= (value != prev);
+    }
+    pg->vsh_constants[row][col] = value;
+}
+
+#define pgraph_write_vsh_constant(pg, row, col, value, dirty_if_unchanged) \
+    pgraph_write_vsh_constant_impl((pg), (row), (col), (value),            \
+                                   (dirty_if_unchanged), __FILE__,         \
+                                   __LINE__, __func__)
+
+static inline void pgraph_log_c96_vec4_write_impl(const uint32_t prev[4],
+                                                  const uint32_t next[4],
+                                                  const char *file, int line,
+                                                  const char *func)
+{
+    float pf[4], nf[4];
+    memcpy(pf, prev, sizeof(pf));
+    memcpy(nf, next, sizeof(nf));
+    fprintf(stderr,
+            "nv2a: c96 write at %s:%d (%s): "
+            "prev=(0x%08x, 0x%08x, 0x%08x, 0x%08x) / (%g, %g, %g, %g) -> "
+            "new=(0x%08x, 0x%08x, 0x%08x, 0x%08x) / (%g, %g, %g, %g)\n",
+            file, line, func,
+            prev[0], prev[1], prev[2], prev[3],
+            pf[0], pf[1], pf[2], pf[3],
+            next[0], next[1], next[2], next[3],
+            nf[0], nf[1], nf[2], nf[3]);
+}
+
+#define pgraph_log_c96_vec4_write(prev, next) \
+    pgraph_log_c96_vec4_write_impl((prev), (next), __FILE__, __LINE__, __func__)
 
 void pgraph_write_zpass_pixel_cnt_report(NV2AState *d, uint32_t parameter, uint32_t result);
 
