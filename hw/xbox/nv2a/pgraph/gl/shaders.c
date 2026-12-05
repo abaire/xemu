@@ -842,6 +842,8 @@ void pgraph_gl_bind_shaders(PGRAPHState *pg)
 update_uniforms:
     assert(r->shader_binding);
     assert(r->shader_binding->initialized);
+    // xemu#665 debug: always rebind so RenderDoc attributes the real program.
+    glUseProgram(r->shader_binding->gl_program);
     update_shader_uniforms(pg, r->shader_binding);
 }
 

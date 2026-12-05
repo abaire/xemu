@@ -30,6 +30,10 @@
 #include "update.hh"
 #include "../xemu-os-utils.h"
 
+extern "C" {
+#include "trace/control.h"
+}
+
 extern float g_main_menu_height; // FIXME
 
 #ifdef CONFIG_RENDERDOC
@@ -76,11 +80,35 @@ void ProcessKeyboardShortcuts(void)
         xemu_toggle_fullscreen();
     }
 
+    if (ImGui::IsKeyPressed(ImGuiKey_F9)) {
+        // TODO: Look up current state of nv2a traces and init this var.
+        static bool pgraph_trace_state = false;
+        pgraph_trace_state = !pgraph_trace_state;
+        static const char *nv2a_pgraph_enable = "nv2a_pgraph_*";
+        static const char *nv2a_pgraph_disable = "-nv2a_pgraph_*";
+        trace_enable_events(pgraph_trace_state ? nv2a_pgraph_enable :
+                                                 nv2a_pgraph_disable);
+
+        static const char *nv2a_reg_enable = "nv2a_reg_write*";
+        static const char *nv2a_reg_disable = "-nv2a_reg_write*";
+        ImGuiIO& io = ImGui::GetIO();
+        if (pgraph_trace_state && io.KeyShift) {
+            trace_enable_events(nv2a_reg_enable);
+        } else {
+            trace_enable_events(nv2a_reg_disable);
+        }
+
+        if (pgraph_trace_state) {
+            nv2a_dump_pgraph_state();
+        }
+    }
+
 #ifdef CONFIG_RENDERDOC
     if (ImGui::IsKeyPressed(ImGuiKey_F10) && nv2a_dbg_renderdoc_available()) {
         ImGuiIO& io = ImGui::GetIO();
         int num_frames = io.KeyShift ? 5 : 1;
-        nv2a_dbg_renderdoc_capture_frames(num_frames, io.KeyCtrl);
+	// DEBUG - always do a PGRAPH trace
+        nv2a_dbg_renderdoc_capture_frames(num_frames, true);
     }
 #endif
 }
