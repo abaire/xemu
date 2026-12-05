@@ -60,6 +60,9 @@ typedef struct PshState {
     float border_inv_real_size[4][3];
 
     bool shadow_map[4];
+    bool shadow_float[4];
+    bool shadow_min_linear[4];
+    bool shadow_mag_linear[4];
     enum PshShadowDepthFunc shadow_depth_func;
 
     bool alpha_test;
