@@ -220,6 +220,25 @@ void pgraph_glsl_set_psh_state(PGRAPHState *pg, PshState *state)
 
         uint32_t filter = pgraph_reg_r(pg, NV_PGRAPH_TEXFILTER0 + i * 4);
         unsigned int min_filter = GET_MASK(filter, NV_PGRAPH_TEXFILTER0_MIN);
+        if (f.depth) {
+            state->shadow_float[i] =
+                color_format ==
+                NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_DEPTH_Y16_FLOAT;
+            unsigned int mag_filter = GET_MASK(filter, NV_PGRAPH_TEXFILTER0_MAG);
+            state->shadow_min_linear[i] =
+                min_filter == NV_PGRAPH_TEXFILTER0_MIN_TENT_LOD0 ||
+                min_filter == NV_PGRAPH_TEXFILTER0_MIN_TENT_NEARESTLOD ||
+                min_filter == NV_PGRAPH_TEXFILTER0_MIN_TENT_TENT_LOD ||
+                min_filter == NV_PGRAPH_TEXFILTER0_MIN_CONVOLUTION_2D_LOD0;
+            state->shadow_mag_linear[i] =
+                mag_filter == NV_PGRAPH_TEXFILTER0_MAG_TENT_LOD0 ||
+                mag_filter == NV_PGRAPH_TEXFILTER0_MAG_CONVOLUTION_2D_LOD0;
+        } else {
+            state->shadow_float[i] = false;
+            state->shadow_min_linear[i] = false;
+            state->shadow_mag_linear[i] = false;
+        }
+
         enum ConvolutionFilter kernel = CONVOLUTION_FILTER_DISABLED;
         /* FIXME: We do not distinguish between min and mag when
          * performing convolution. Just use it if specified for min (common AA
@@ -727,6 +746,15 @@ static const char *shadow_comparison_map[] = {
     [SHADOW_DEPTH_FUNC_GEQUAL] = ">=",
 };
 
+static const char *shadow_vec_comparison_map[] = {
+    [SHADOW_DEPTH_FUNC_LESS] = "lessThan",
+    [SHADOW_DEPTH_FUNC_EQUAL] = "equal",
+    [SHADOW_DEPTH_FUNC_LEQUAL] = "lessThanEqual",
+    [SHADOW_DEPTH_FUNC_GREATER] = "greaterThan",
+    [SHADOW_DEPTH_FUNC_NOTEQUAL] = "notEqual",
+    [SHADOW_DEPTH_FUNC_GEQUAL] = "greaterThanEqual",
+};
+
 static void psh_append_shadowmap(const struct PixelShader *ps, int i, bool compare_z, MString *vars)
 {
     if (ps->state->shadow_depth_func == SHADOW_DEPTH_FUNC_NEVER) {
@@ -742,44 +770,102 @@ static void psh_append_shadowmap(const struct PixelShader *ps, int i, bool compa
     g_autofree gchar *normalize_tex_coords = g_strdup_printf("norm%d", i);
     const char *tex_remap = ps->state->rect_tex[i] ? normalize_tex_coords : "";
 
-    const char *comparison = shadow_comparison_map[ps->state->shadow_depth_func];
-
-    bool extract_msb_24b = ps->state->tex_x8y24[i] && ps->opts.vulkan;
-
-    mstring_append_fmt(
-        vars, "%svec4 t%d_depth%s = textureProj(texSamp%d, %s(pT%d.xyw));\n",
-        extract_msb_24b ? "u" : "", i, extract_msb_24b ? "_raw" : "", i,
-        tex_remap, i);
-
-    if (extract_msb_24b) {
-        mstring_append_fmt(vars,
-                           "vec4 t%d_depth = vec4(float(t%d_depth_raw.x >> 8) "
-                           "/ 0xFFFFFF, 1.0, 0.0, 0.0);\n",
-                           i, i);
+    const char *max_depth;
+    if (ps->state->tex_x8y24[i]) {
+        max_depth = "16777215.0";
+    } else if (ps->state->shadow_float[i]) {
+        max_depth = "511.9375";
+    } else {
+        max_depth = "65535.0";
     }
 
-    // Depth.y != 0 indicates 24 bit; depth.z != 0 indicates float.
     if (compare_z) {
+        mstring_append_fmt(vars,
+                           "float t%d_ref = clamp(pT%d.z / pT%d.w, 0.0, %s);\n",
+                           i, i, i, max_depth);
+    } else {
+        mstring_append_fmt(vars, "float t%d_ref = 0.0;\n", i);
+    }
+
+    bool extract_msb_24b = ps->state->tex_x8y24[i] && ps->opts.vulkan;
+    bool min_linear = ps->state->shadow_min_linear[i];
+    bool mag_linear = ps->state->shadow_mag_linear[i];
+
+    if (!min_linear && !mag_linear) {
+        const char *comparison = shadow_comparison_map[ps->state->shadow_depth_func];
+        mstring_append_fmt(
+            vars, "%svec4 t%d_depth%s = textureProj(texSamp%d, %s(pT%d.xyw));\n",
+            extract_msb_24b ? "u" : "", i, extract_msb_24b ? "_raw" : "", i,
+            tex_remap, i);
+
+        if (extract_msb_24b) {
+            mstring_append_fmt(vars,
+                               "float t%d_d = float(t%d_depth_raw.x >> 8u);\n",
+                               i, i);
+        } else {
+            mstring_append_fmt(vars,
+                               "float t%d_d = t%d_depth.x * %s;\n",
+                               i, i, max_depth);
+        }
+
         mstring_append_fmt(
             vars,
-            "float t%d_max_depth;\n"
-            "if (t%d_depth.y > 0) {\n"
-            "  t%d_max_depth = 0xFFFFFF;\n"
-            "} else {\n"
-            "  t%d_max_depth = t%d_depth.z > 0 ? 511.9375 : 0xFFFF;\n"
-            "}\n"
-            "t%d_depth.x *= t%d_max_depth;\n"
-            "pT%d.z = clamp(pT%d.z / pT%d.w, 0, t%d_max_depth);\n"
-            "vec4 t%d = vec4(t%d_depth.x %s pT%d.z ? 1.0 : 0.0);\n",
-            i, i, i, i, i,
-            i, i, i, i, i, i,
+            "vec4 t%d = vec4(t%d_d %s t%d_ref ? 1.0 : 0.0);\n",
             i, i, comparison, i);
+        return;
+    }
+
+    mstring_append_fmt(
+        vars,
+        "vec2 t%d_uv = %s(pT%d.xy / pT%d.w);\n"
+        "vec2 t%d_tc = t%d_uv * vec2(textureSize(texSamp%d, 0));\n"
+        "vec2 t%d_f = fract(t%d_tc - 0.5);\n",
+        i, tex_remap, i, i,
+        i, i, i,
+        i, i);
+
+    if (extract_msb_24b) {
+        mstring_append_fmt(
+            vars,
+            "uvec4 t%d_depth_raw = textureGather(texSamp%d, t%d_uv);\n"
+            "vec4 t%d_depths = vec4(t%d_depth_raw >> 8u);\n",
+            i, i, i,
+            i, i);
+    } else if (!ps->state->shadow_float[i]) {
+        mstring_append_fmt(
+            vars,
+            "vec4 t%d_depths = round(textureGather(texSamp%d, t%d_uv) * %s);\n",
+            i, i, i, max_depth);
     } else {
         mstring_append_fmt(
             vars,
-            "vec4 t%d = vec4(t%d_depth.x %s 0.0 ? 1.0 : 0.0);\n",
-            i, i, comparison);
+            "vec4 t%d_depths = textureGather(texSamp%d, t%d_uv) * %s;\n",
+            i, i, i, max_depth);
     }
+
+    if (min_linear != mag_linear) {
+        mstring_append_fmt(
+            vars,
+            "vec2 t%d_dx = dFdx(t%d_tc);\n"
+            "vec2 t%d_dy = dFdy(t%d_tc);\n"
+            "bool t%d_use_pcf = (max(dot(t%d_dx, t%d_dx), dot(t%d_dy, t%d_dy)) > 1.0) ? %s : %s;\n"
+            "vec2 t%d_w = t%d_use_pcf ? t%d_f : step(0.5, t%d_f);\n",
+            i, i,
+            i, i,
+            i, i, i, i, i, min_linear ? "true" : "false", mag_linear ? "true" : "false",
+            i, i, i, i);
+    } else {
+        mstring_append_fmt(vars, "vec2 t%d_w = t%d_f;\n", i, i);
+    }
+
+    const char *vec_comparison = shadow_vec_comparison_map[ps->state->shadow_depth_func];
+    mstring_append_fmt(
+        vars,
+        "vec4 t%d_cmp = vec4(%s(t%d_depths, vec4(t%d_ref)));\n"
+        "vec4 t%d = vec4(mix(mix(t%d_cmp.w, t%d_cmp.z, t%d_w.x), "
+        "mix(t%d_cmp.x, t%d_cmp.y, t%d_w.x), t%d_w.y));\n",
+        i, vec_comparison, i, i,
+        i, i, i, i, i, i, i, i);
 }
 
 // Adjust the s, t coordinates in the given VAR to account for the 4 texel
