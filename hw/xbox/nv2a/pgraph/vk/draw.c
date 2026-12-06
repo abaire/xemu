@@ -95,6 +95,7 @@ static void pipeline_cache_entry_init(Lru *lru, LruNode *node,
     PipelineBinding *snode = container_of(node, PipelineBinding, node);
     snode->layout = VK_NULL_HANDLE;
     snode->pipeline = VK_NULL_HANDLE;
+    snode->alpha_pipeline = VK_NULL_HANDLE;
     snode->draw_time = 0;
 }
 
@@ -109,6 +110,11 @@ static void pipeline_cache_entry_post_evict(Lru *lru, LruNode *node)
 
     vkDestroyPipeline(r->device, snode->pipeline, NULL);
     snode->pipeline = VK_NULL_HANDLE;
+
+    if (snode->alpha_pipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(r->device, snode->alpha_pipeline, NULL);
+        snode->alpha_pipeline = VK_NULL_HANDLE;
+    }
 
     vkDestroyPipelineLayout(r->device, snode->layout, NULL);
     snode->layout = VK_NULL_HANDLE;
@@ -251,6 +257,30 @@ static void init_render_pass_state(PGRAPHState *pg, RenderPassState *state)
                               VK_FORMAT_UNDEFINED;
     state->zeta_format = r->zeta_binding ? r->zeta_binding->host_fmt.vk_format :
                                            VK_FORMAT_UNDEFINED;
+}
+
+/*
+ * The color binding caches the surface shape it was created with, which is not
+ * refreshed when the guest only changes the surface format. Read the live
+ * surface shape instead, and use the binding only to tell whether a color
+ * attachment exists at all.
+ */
+static bool get_blend_dst_alpha_is_one(PGRAPHState *pg)
+{
+    PGRAPHVkState *r = pg->vk_renderer_state;
+
+    return r->color_binding &&
+           pgraph_blend_dst_alpha_is_one(pg->surface_shape.color_format);
+}
+
+static SurfaceAlphaMode get_surface_alpha_mode(PGRAPHState *pg)
+{
+    PGRAPHVkState *r = pg->vk_renderer_state;
+
+    if (!r->color_binding) {
+        return SURFACE_ALPHA_STORED;
+    }
+    return pgraph_surface_alpha_mode(pg->surface_shape.color_format);
 }
 
 static VkRenderPass create_render_pass(PGRAPHVkState *r, RenderPassState *state)
@@ -633,6 +663,15 @@ static bool check_pipeline_dirty(PGRAPHState *pg)
         return true;
     }
 
+    if (r->pipeline_binding->key.blend_dst_alpha_is_one !=
+        get_blend_dst_alpha_is_one(pg)) {
+        return true;
+    }
+
+    if (r->pipeline_binding->key.alpha_mode != get_surface_alpha_mode(pg)) {
+        return true;
+    }
+
     const unsigned int regs[] = {
         NV_PGRAPH_BLEND,       NV_PGRAPH_BLENDCOLOR,  NV_PGRAPH_CONTROL_0,
         NV_PGRAPH_CONTROL_1,   NV_PGRAPH_CONTROL_2,   NV_PGRAPH_CONTROL_3,
@@ -667,6 +706,8 @@ static void init_pipeline_key(PGRAPHState *pg, PipelineKey *key)
     PGRAPHVkState *r = pg->vk_renderer_state;
 
     memset(key, 0, sizeof(*key));
+    key->blend_dst_alpha_is_one = get_blend_dst_alpha_is_one(pg);
+    key->alpha_mode = get_surface_alpha_mode(pg);
     init_render_pass_state(pg, &key->render_pass_state);
     memcpy(&key->shader_state, &r->shader_binding->state, sizeof(ShaderState));
     memcpy(key->binding_descriptions, r->vertex_binding_descriptions,
@@ -874,6 +915,30 @@ static void create_pipeline(PGRAPHState *pg)
     if (control_0 & NV_PGRAPH_CONTROL_0_ALPHA_WRITE_ENABLE)
         write_mask |= VK_COLOR_COMPONENT_A_BIT;
 
+    SurfaceAlphaMode alpha_mode = snode->key.alpha_mode;
+    bool logic_op_enabled =
+        pgraph_reg_r(pg, NV_PGRAPH_BLEND) & NV_PGRAPH_BLEND_LOGICOP_ENABLE;
+    bool guest_color_write = write_mask != 0;
+
+    /* No blend state can make the stored alpha a constant one, and a logic op
+     * replaces blending, so the alpha factors below cannot force a Z surface's
+     * alpha to zero under one either. In those cases the real draw leaves the
+     * channel masked off and an alpha-only pass with a CLEAR or SET logic op
+     * runs before it.
+     *
+     * Otherwise a Z surface gets its zero alpha written for every pixel, even
+     * when the guest has disabled alpha writes. With every channel disabled
+     * there is nothing to write, so leave the mask alone. */
+    bool alpha_by_pass = alpha_mode == SURFACE_ALPHA_FORCE_ONE ||
+                         (alpha_mode == SURFACE_ALPHA_FORCE_ZERO &&
+                          logic_op_enabled);
+    bool alpha_pass = alpha_by_pass && guest_color_write;
+    if (alpha_by_pass) {
+        write_mask &= (VkColorComponentFlags)~VK_COLOR_COMPONENT_A_BIT;
+    } else if (alpha_mode == SURFACE_ALPHA_FORCE_ZERO && guest_color_write) {
+        write_mask |= VK_COLOR_COMPONENT_A_BIT;
+    }
+
     VkPipelineColorBlendAttachmentState color_blend_attachment = {
         .colorWriteMask = write_mask,
     };
@@ -887,6 +952,10 @@ static void create_pipeline(PGRAPHState *pg)
             GET_MASK(pgraph_reg_r(pg, NV_PGRAPH_BLEND), NV_PGRAPH_BLEND_SFACTOR);
         uint32_t dfactor =
             GET_MASK(pgraph_reg_r(pg, NV_PGRAPH_BLEND), NV_PGRAPH_BLEND_DFACTOR);
+        if (snode->key.blend_dst_alpha_is_one) {
+            sfactor = pgraph_blend_sfactor_with_dst_alpha_one(sfactor);
+            dfactor = pgraph_blend_dfactor_with_dst_alpha_one(dfactor);
+        }
         assert(sfactor < ARRAY_SIZE(pgraph_blend_factor_vk_map));
         assert(dfactor < ARRAY_SIZE(pgraph_blend_factor_vk_map));
         color_blend_attachment.srcColorBlendFactor =
@@ -911,6 +980,29 @@ static void create_pipeline(PGRAPHState *pg)
         pgraph_argb_pack32_to_rgba_float(blend_color, blend_constant);
     }
 
+    if (alpha_mode == SURFACE_ALPHA_FORCE_ZERO) {
+        /* ZERO/ZERO with ADD is the only blend state that makes the written
+         * alpha exactly zero whatever the source and destination alpha are, so
+         * it overrides the guest's alpha factors and equation. Blending has to
+         * stay on for it to apply at all; ONE/ZERO passes the shader color
+         * through, which is the same result the guest would get with blending
+         * off. This overrides the guest's blend state, so it has to come after
+         * it. */
+        if (!(pgraph_reg_r(pg, NV_PGRAPH_BLEND) & NV_PGRAPH_BLEND_EN)) {
+            color_blend_attachment.blendEnable = VK_TRUE;
+            color_blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            color_blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            color_blend_attachment.colorBlendOp = VK_BLEND_OP_ADD;
+        }
+
+        color_blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        color_blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        color_blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+
+    /* A logic op replaces blending, so the blend state built above has no
+     * effect while one is enabled. A Z surface's zero alpha is then written by
+     * the alpha-only pass instead. */
     VkBool32 logic_op_enable = VK_FALSE;
     VkLogicOp logic_op = VK_LOGIC_OP_COPY;
     if (r->color_binding &&
@@ -1023,6 +1115,40 @@ static void create_pipeline(PGRAPHState *pg)
     snode->layout = layout;
     snode->render_pass = pipeline_create_info.renderPass;
     snode->draw_time = pg->draw_time;
+    snode->alpha_pipeline = VK_NULL_HANDLE;
+
+    if (alpha_pass) {
+        VkPipelineColorBlendAttachmentState alpha_attachment = {
+            .colorWriteMask = VK_COLOR_COMPONENT_A_BIT,
+            .blendEnable = VK_FALSE,
+        };
+        VkPipelineColorBlendStateCreateInfo alpha_blending = color_blending;
+        alpha_blending.logicOpEnable = VK_TRUE;
+        alpha_blending.logicOp = alpha_mode == SURFACE_ALPHA_FORCE_ONE ?
+                                     VK_LOGIC_OP_SET :
+                                     VK_LOGIC_OP_CLEAR;
+        alpha_blending.pAttachments = &alpha_attachment;
+        pipeline_create_info.pColorBlendState = &alpha_blending;
+
+        /* The pass runs the same depth and stencil tests as the real draw but
+         * must not change either buffer: a depth write would make the real
+         * draw fail a LESS test, and stencil ops would apply twice. */
+        VkPipelineDepthStencilStateCreateInfo alpha_depth_stencil =
+            depth_stencil;
+        alpha_depth_stencil.depthWriteEnable = VK_FALSE;
+        alpha_depth_stencil.front.failOp = VK_STENCIL_OP_KEEP;
+        alpha_depth_stencil.front.passOp = VK_STENCIL_OP_KEEP;
+        alpha_depth_stencil.front.depthFailOp = VK_STENCIL_OP_KEEP;
+        alpha_depth_stencil.front.writeMask = 0;
+        alpha_depth_stencil.back = alpha_depth_stencil.front;
+        if (pipeline_create_info.pDepthStencilState) {
+            pipeline_create_info.pDepthStencilState = &alpha_depth_stencil;
+        }
+
+        VK_CHECK(vkCreateGraphicsPipelines(
+            r->device, r->vk_pipeline_cache, 1, &pipeline_create_info, NULL,
+            &snode->alpha_pipeline));
+    }
 
     r->pipeline_binding = snode;
     r->pipeline_binding_changed = true;
@@ -2030,6 +2156,41 @@ static void copy_remapped_attributes_to_inline_buffer(PGRAPHState *pg,
     buffer->buffer_offset += remap.buffer_space_required;
 }
 
+/*
+ * Runs the alpha-only pass that stores the fixed alpha of a Z or O surface in
+ * front of a draw whose blend state cannot. Returns whether the pass pipeline
+ * is bound, in which case end_alpha_pass must follow the pass's draw.
+ */
+static bool begin_alpha_pass(PGRAPHState *pg)
+{
+    PGRAPHVkState *r = pg->vk_renderer_state;
+
+    if (r->pipeline_binding->alpha_pipeline == VK_NULL_HANDLE) {
+        return false;
+    }
+
+    vkCmdBindPipeline(r->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      r->pipeline_binding->alpha_pipeline);
+    return true;
+}
+
+static void end_alpha_pass(PGRAPHState *pg)
+{
+    PGRAPHVkState *r = pg->vk_renderer_state;
+
+    vkCmdBindPipeline(r->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      r->pipeline_binding->pipeline);
+}
+
+#define DRAW_WITH_ALPHA_PASS(pg, draw_call) \
+    do {                                    \
+        if (begin_alpha_pass(pg)) {         \
+            draw_call;                      \
+            end_alpha_pass(pg);             \
+        }                                   \
+        draw_call;                          \
+    } while (0)
+
 void pgraph_vk_flush_draw(NV2AState *d)
 {
     PGRAPHState *pg = &d->pgraph;
@@ -2072,7 +2233,8 @@ void pgraph_vk_flush_draw(NV2AState *d)
             uint32_t start = pg->draw_arrays_start[i],
                      count = pg->draw_arrays_count[i];
             NV2A_VK_DPRINTF("- [%d] Start:%d Count:%d", i, start, count);
-            vkCmdDraw(r->command_buffer, count, 1, start, 0);
+            DRAW_WITH_ALPHA_PASS(
+                pg, vkCmdDraw(r->command_buffer, count, 1, start, 0));
         }
         end_draw(pg);
         pgraph_vk_end_debug_marker(r, r->command_buffer);
@@ -2113,8 +2275,9 @@ void pgraph_vk_flush_draw(NV2AState *d)
         vkCmdBindIndexBuffer(r->command_buffer,
                              r->storage_buffers[BUFFER_INDEX].buffer,
                              buffer_offset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(r->command_buffer, pg->inline_elements_length, 1, 0, 0,
-                         0);
+        DRAW_WITH_ALPHA_PASS(
+            pg, vkCmdDrawIndexed(r->command_buffer,
+                                 pg->inline_elements_length, 1, 0, 0, 0));
         end_draw(pg);
         pgraph_vk_end_debug_marker(r, r->command_buffer);
 
@@ -2151,7 +2314,9 @@ void pgraph_vk_flush_draw(NV2AState *d)
                                      "Inline Buffer");
         begin_draw(pg);
         bind_inline_vertex_buffer(pg, buffer_offset);
-        vkCmdDraw(r->command_buffer, pg->inline_buffer_length, 1, 0, 0);
+        DRAW_WITH_ALPHA_PASS(
+            pg, vkCmdDraw(r->command_buffer, pg->inline_buffer_length, 1, 0,
+                          0));
         end_draw(pg);
         pgraph_vk_end_debug_marker(r, r->command_buffer);
 
@@ -2195,7 +2360,8 @@ void pgraph_vk_flush_draw(NV2AState *d)
                                      "Inline Array");
         begin_draw(pg);
         bind_inline_vertex_buffer(pg, buffer_offset);
-        vkCmdDraw(r->command_buffer, index_count, 1, 0, 0);
+        DRAW_WITH_ALPHA_PASS(
+            pg, vkCmdDraw(r->command_buffer, index_count, 1, 0, 0));
         end_draw(pg);
         pgraph_vk_end_debug_marker(r, r->command_buffer);
         NV2A_VK_DGROUP_END();

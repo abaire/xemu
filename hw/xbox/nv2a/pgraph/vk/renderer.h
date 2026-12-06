@@ -63,6 +63,8 @@ typedef struct RenderPass {
 
 typedef struct PipelineKey {
     bool clear;
+    bool blend_dst_alpha_is_one;
+    SurfaceAlphaMode alpha_mode;
     RenderPassState render_pass_state;
     ShaderState shader_state;
     uint32_t regs[9];
@@ -75,6 +77,9 @@ typedef struct PipelineBinding {
     PipelineKey key;
     VkPipelineLayout layout;
     VkPipeline pipeline;
+    /* Alpha-only pass that runs before the real draw when the hardware would
+     * write the X bits of the surface and the blend state cannot. */
+    VkPipeline alpha_pipeline;
     VkRenderPass render_pass;
     unsigned int draw_time;
     bool has_dynamic_line_width;
