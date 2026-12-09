@@ -288,7 +288,10 @@ void pgraph_gl_shader_write_cache_reload_list(PGRAPHState *pg)
     }
 
     char *shader_lru_path = shader_get_lru_cache_path();
-    qemu_thread_join(&r->shader_disk_thread);
+    if (!r->shader_disk_thread_joined) {
+        qemu_thread_join(&r->shader_disk_thread);
+        r->shader_disk_thread_joined = true;
+    }
 
     FILE *lru_list = qemu_fopen(shader_lru_path, "wb");
     g_free(shader_lru_path);
@@ -577,6 +580,7 @@ void pgraph_gl_init_shaders(PGRAPHState *pg)
     r->shader_cache.compare_nodes = shader_cache_entry_compare;
     r->shader_cache.post_node_evict = shader_cache_entry_post_evict;
 
+    r->shader_disk_thread_joined = false;
     qemu_thread_create(&r->shader_disk_thread, "pgraph.renderer_state->shader_cache",
                        shader_reload_lru_from_disk, pg, QEMU_THREAD_JOINABLE);
 

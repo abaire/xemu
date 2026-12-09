@@ -70,6 +70,12 @@ static void pgraph_vk_finalize(NV2AState *d)
 {
     PGRAPHState *pg = &d->pgraph;
 
+    /*
+     * Write dirty surfaces back to RAM before tearing anything down, as the
+     * download path uses the compute pipelines, buffers and command buffers.
+     */
+    pgraph_vk_surface_flush(d);
+
     pgraph_vk_finalize_display(pg);
     pgraph_vk_finalize_compute(pg);
     pgraph_vk_finalize_reports(pg);

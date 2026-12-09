@@ -400,16 +400,22 @@ void pgraph_init_thread(NV2AState *d)
     init_renderer(&d->pgraph);
 }
 
+void pgraph_finalize_thread(NV2AState *d)
+{
+    PGRAPHState *pg = &d->pgraph;
+
+    qemu_mutex_lock(&pg->renderer_lock);
+    qemu_mutex_lock(&pg->lock);
+    if (pg->renderer && pg->renderer->ops.finalize) {
+        pg->renderer->ops.finalize(d);
+    }
+    qemu_mutex_unlock(&pg->lock);
+    qemu_mutex_unlock(&pg->renderer_lock);
+}
+
 void pgraph_destroy(PGRAPHState *pg)
 {
-    NV2AState *d = container_of(pg, NV2AState, pgraph);
-
     pgraph_vsh_carryover_invalidate_cache(pg);
-
-    if (pg->renderer->ops.finalize) {
-       pg->renderer->ops.finalize(d);
-    }
-
     qemu_mutex_destroy(&pg->lock);
 }
 

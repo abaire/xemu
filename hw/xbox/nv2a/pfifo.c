@@ -486,6 +486,12 @@ void *pfifo_thread(void *arg)
     }
     qemu_mutex_unlock(&d->pfifo.lock);
 
+    /*
+     * The renderer must be torn down on this thread, which owns its GL
+     * context.
+     */
+    pgraph_finalize_thread(d);
+
     rcu_unregister_thread();
 
     return NULL;

@@ -1271,6 +1271,12 @@ static void *qemu_main(void *opaque)
     qemu_cleanup(exit_status);
     bql_unlock();
 
+    /*
+     * Devices are not unrealized at exit, so tear down the renderer here.
+     * Leaving a Vulkan device alive until exit() crashes some drivers.
+     */
+    nv2a_shutdown();
+
     return NULL;
 }
 

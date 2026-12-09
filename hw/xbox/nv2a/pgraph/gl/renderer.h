@@ -199,6 +199,7 @@ typedef struct PGRAPHGLState {
     ShaderBinding *shader_binding;
     QemuMutex shader_cache_lock;
     QemuThread shader_disk_thread;
+    bool shader_disk_thread_joined;
 
     Lru shader_module_cache;
     ShaderModuleCacheEntry *shader_module_cache_entries;

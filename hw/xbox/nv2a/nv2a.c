@@ -371,16 +371,33 @@ static void nv2a_realize(PCIDevice *dev, Error **errp)
     qemu_cond_init(&d->pfifo.fifo_idle_cond);
 }
 
+static void nv2a_stop_pfifo_thread(NV2AState *d)
+{
+    qemu_mutex_lock(&d->pfifo.lock);
+    if (d->exiting) {
+        qemu_mutex_unlock(&d->pfifo.lock);
+        return;
+    }
+    d->exiting = true;
+    qemu_cond_broadcast(&d->pfifo.fifo_cond);
+    qemu_mutex_unlock(&d->pfifo.lock);
+
+    qemu_thread_join(&d->pfifo.thread);
+}
+
+void nv2a_shutdown(void)
+{
+    if (g_nv2a) {
+        nv2a_stop_pfifo_thread(g_nv2a);
+    }
+}
+
 static void nv2a_exitfn(PCIDevice *dev)
 {
     NV2AState *d;
     d = NV2A_DEVICE(dev);
 
-    d->exiting = true;
-
-    qemu_cond_broadcast(&d->pfifo.fifo_cond);
-    qemu_thread_join(&d->pfifo.thread);
-
+    nv2a_stop_pfifo_thread(d);
     pgraph_destroy(&d->pgraph);
 }
 

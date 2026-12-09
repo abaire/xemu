@@ -275,6 +275,7 @@ typedef struct PGRAPHState {
 
 void pgraph_init(NV2AState *d);
 void pgraph_init_thread(NV2AState *d);
+void pgraph_finalize_thread(NV2AState *d);
 void pgraph_destroy(PGRAPHState *pg);
 void pgraph_context_switch(NV2AState *d, unsigned int channel_id);
 void pgraph_process_pending(NV2AState *d);
